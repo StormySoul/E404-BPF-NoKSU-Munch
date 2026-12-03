@@ -1,0 +1,104 @@
+name: Build E404 BPF NoKSU (munch)
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Checkout pinned E404 main-bpf
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          repository: kvsnr113/xiaomi_sm8250_kernel_e404
+          ref: fed88a6024cd4d46c52eda607a95d97d7371ba81
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Preflight source & HEAD checks
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "fed88a6024cd4d46c52eda607a95d97d7371ba81"
+          test -f arch/arm64/configs/vendor/munch_defconfig
+          test -f kernel/bpf/ringbuf.c
+          grep -q 'epoll_pwait2' fs/eventpoll.c
+
+      - name: Install build dependencies
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y bc bison build-essential cpio flex libelf-dev libssl-dev python3 git curl zstd clang lld llvm
+
+      - name: Configure munch NoKSU & verify olddefconfig
+        run: |
+          set -euo pipefail
+          make O=out ARCH=arm64 CC=clang LLVM=1 LLVM_IAS=1 vendor/munch_defconfig
+          ./scripts/config --file out/.config -d KSU -d KSU_FEATURE_ADBROOT -d KSU_LSM_SECURITY_HOOKS
+          make O=out ARCH=arm64 CC=clang LLVM=1 LLVM_IAS=1 olddefconfig
+          set +e
+          grep -qE '^CONFIG_KSU(=y|=m)|^CONFIG_KSU_FEATURE_ADBROOT=y|^CONFIG_KSU_LSM_SECURITY_HOOKS=y' out/.config
+          rc=$?
+          set -e
+          if [ "$rc" -eq 0 ]; then
+            echo "ERROR: KSU re-enabled by olddefconfig"
+            exit 1
+          elif [ "$rc" -gt 1 ]; then
+            echo "ERROR: grep failed with code $rc"
+            exit "$rc"
+          fi
+
+      - name: Build kernel, DTBs & DTBO
+        run: |
+          set -euo pipefail
+          clang --version | tee out/compiler_version.txt
+          make -j"$(nproc)" O=out ARCH=arm64 CC=clang LLVM=1 LLVM_IAS=1 Image.gz dtbo.img dtbs 2>&1 | tee out/build.log
+
+      - name: Verify NoKSU, BPF, epoll_pwait2 & artifacts
+        run: |
+          set -euo pipefail
+          set +e
+          grep -qE '\b(ksu_|rksu_|kowsu_|adbroot_)' out/System.map
+          rc=$?
+          set -e
+          if [ "$rc" -eq 0 ]; then
+            echo "ERROR: Forbidden root symbol detected in System.map"
+            exit 1
+          elif [ "$rc" -gt 1 ]; then
+            echo "ERROR: grep failed with code $rc"
+            exit "$rc"
+          fi
+          grep -q 'CONFIG_BPF_SYSCALL=y' out/.config
+          grep -q 'bpf_ringbuf' out/System.map
+          grep -q 'epoll_pwait2' out/System.map
+          test -s out/arch/arm64/boot/Image
+          test -s out/arch/arm64/boot/Image.gz
+          test -s out/arch/arm64/boot/dtbo.img
+          test -s out/vmlinux
+          test -s out/Module.symvers
+          test -n "$(find out/arch/arm64/boot/dts -name '*.dtb' -print -quit)"
+
+      - name: Package artifacts & verify SHA256SUMS.txt
+        run: |
+          set -euo pipefail
+          mkdir -p dist/dtbs
+          cp out/arch/arm64/boot/Image out/arch/arm64/boot/Image.gz out/arch/arm64/boot/dtbo.img \
+             out/vmlinux out/System.map out/Module.symvers out/build.log out/compiler_version.txt dist/
+          cp out/.config dist/final_compiled.config
+          (cd out/arch/arm64/boot/dts && find . -name '*.dtb' -exec cp --parents {} "$OLDPWD/dist/dtbs/" \;)
+          echo "repo=kvsnr113/xiaomi_sm8250_kernel_e404" > dist/source_manifest.txt
+          echo "commit=$(git rev-parse HEAD)" >> dist/source_manifest.txt
+          (cd dist && find . -type f ! -name 'SHA256SUMS.txt' -exec sha256sum {} + > SHA256SUMS.txt && sha256sum -c SHA256SUMS.txt)
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: e404-bpf-noksu-munch-fed88a60
+          path: dist/
+          retention-days: 3
+          if-no-files-found: error
