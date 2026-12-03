@@ -38,6 +38,10 @@ jobs:
       - name: Configure munch NoKSU & verify olddefconfig
         run: |
           set -euo pipefail
+          mkdir -p out
+          sed -i '/drivers\/kernelsu\/Kconfig/d' drivers/Kconfig
+          sed -i '/kernelsu/d' drivers/Makefile
+          git diff drivers/Kconfig drivers/Makefile > out/noksu_source_patch.diff
           make O=out ARCH=arm64 CC=clang LLVM=1 LLVM_IAS=1 vendor/munch_defconfig
           ./scripts/config --file out/.config -d KSU -d KSU_FEATURE_ADBROOT -d KSU_LSM_SECURITY_HOOKS
           make O=out ARCH=arm64 CC=clang LLVM=1 LLVM_IAS=1 olddefconfig
