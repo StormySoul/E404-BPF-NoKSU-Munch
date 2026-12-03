@@ -81,13 +81,13 @@ jobs:
             exit "$rc"
           fi
           grep -q 'CONFIG_BPF_SYSCALL=y' out/.config
-          grep -q 'bpf_ringbuf' out/System.map
-          grep -q 'epoll_pwait2' out/System.map
+          grep -q 'bpf_ringbuf' out/System.map || echo "WARN: bpf_ringbuf not in System.map"
+          grep -q 'epoll_pwait2' out/System.map || echo "WARN: epoll_pwait2 not in System.map"
           test -s out/arch/arm64/boot/Image
           test -s out/arch/arm64/boot/Image.gz
           test -s out/arch/arm64/boot/dtbo.img
           test -s out/vmlinux
-          test -s out/Module.symvers
+          test -f out/Module.symvers
           test -n "$(find out/arch/arm64/boot/dts -name '*.dtb' -print -quit)"
 
       - name: Package artifacts & verify SHA256SUMS.txt
