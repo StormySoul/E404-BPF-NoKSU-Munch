@@ -44,8 +44,14 @@ jobs:
           sed -i '/kernelsu/d' drivers/Makefile
           git diff drivers/Kconfig drivers/Makefile > out/noksu_source_patch.diff
           MAKE_ARGS="O=out ARCH=arm64 CC=clang LLVM=1 LLVM_IAS=1 CLANG_TRIPLE=aarch64-linux-gnu- CROSS_COMPILE=aarch64-linux-gnu- CROSS_COMPILE_ARM32=arm-linux-gnueabi- CROSS_COMPILE_COMPAT=arm-linux-gnueabi-"
+          sed -i 's|$(obj)/config_data.gz: arch/arm64/configs/stock_defconfig FORCE|$(obj)/config_data.gz: $(KCONFIG_CONFIG) FORCE|' kernel/Makefile
           make $MAKE_ARGS vendor/munch_defconfig
-          ./scripts/config --file out/.config -d KSU -d KSU_FEATURE_ADBROOT -d KSU_LSM_SECURITY_HOOKS
+          ./scripts/config --file out/.config \
+            -d KSU -d KSU_FEATURE_ADBROOT -d KSU_LSM_SECURITY_HOOKS \
+            -d ANDROID_SIMPLE_LMK -d ANDROID_LOW_MEMORY_KILLER \
+            -d LRU_GEN -d LRU_GEN_ENABLED -d PSI_DEFAULT_DISABLED \
+            -e PSI -e MEMCG -e MEMCG_SWAP -e MEMCG_SWAP_ENABLED \
+            -e VM_EVENT_COUNTERS -e FTRACE -e TRACING -e SCHED_TRACER -e EVENT_TRACING
           make $MAKE_ARGS olddefconfig
           set +e
           grep -qE '^CONFIG_KSU(=y|=m)|^CONFIG_KSU_FEATURE_ADBROOT=y|^CONFIG_KSU_LSM_SECURITY_HOOKS=y' out/.config
@@ -57,6 +63,16 @@ jobs:
           elif [ "$rc" -gt 1 ]; then
             echo "ERROR: grep failed with code $rc"
             exit "$rc"
+          fi
+          if grep -q '^CONFIG_PSI_DEFAULT_DISABLED=y' out/.config; then
+            echo "ERROR: CONFIG_PSI_DEFAULT_DISABLED=y enabled after olddefconfig"
+            exit 1
+          fi
+          grep -q '^CONFIG_MEMCG_SWAP=y' out/.config
+          grep -q '^CONFIG_FTRACE=y' out/.config
+          if grep -q '^CONFIG_ANDROID_LOW_MEMORY_KILLER=y' out/.config; then
+            echo "ERROR: CONFIG_ANDROID_LOW_MEMORY_KILLER=y enabled after olddefconfig"
+            exit 1
           fi
 
       - name: Build kernel, DTBs & DTBO
@@ -83,19 +99,23 @@ jobs:
           grep -q 'CONFIG_BPF_SYSCALL=y' out/.config
           grep -q 'bpf_ringbuf' out/System.map || echo "WARN: bpf_ringbuf not in System.map"
           grep -q 'epoll_pwait2' out/System.map || echo "WARN: epoll_pwait2 not in System.map"
+          grep -q 'sched_switch' out/System.map || echo "WARN: sched_switch tracepoint missing"
           test -s out/arch/arm64/boot/Image
           test -s out/arch/arm64/boot/Image.gz
           test -s out/arch/arm64/boot/dtbo.img
           test -s out/vmlinux
           test -f out/Module.symvers
           test -n "$(find out/arch/arm64/boot/dts -name '*.dtb' -print -quit)"
+          ./scripts/extract-ikconfig out/vmlinux > out/extracted_ikconfig.txt
+          grep -q '^CONFIG_MEMCG=y' out/extracted_ikconfig.txt
+          diff -u <(grep -v '^#' out/.config | sort) <(grep -v '^#' out/extracted_ikconfig.txt | sort)
 
       - name: Package artifacts & verify SHA256SUMS.txt
         run: |
           set -euo pipefail
           mkdir -p dist/dtbs
           cp out/arch/arm64/boot/Image out/arch/arm64/boot/Image.gz out/arch/arm64/boot/dtbo.img \
-             out/vmlinux out/System.map out/Module.symvers out/build.log out/compiler_version.txt dist/
+            out/vmlinux out/System.map out/Module.symvers out/build.log out/compiler_version.txt dist/
           cp out/.config dist/final_compiled.config
           (cd out/arch/arm64/boot/dts && find . -name '*.dtb' -exec cp --parents {} "$OLDPWD/dist/dtbs/" \;)
           echo "repo=kvsnr113/xiaomi_sm8250_kernel_e404" > dist/source_manifest.txt
