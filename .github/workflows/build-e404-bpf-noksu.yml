@@ -46,6 +46,159 @@ jobs:
           sed -i 's/int uninitialized_var(is_swbp);/int is_swbp;/' kernel/events/uprobes.c
           sed -i 's/struct mem_cgroup_reclaim_iter \*uninitialized_var(iter);/struct mem_cgroup_reclaim_iter *iter;/' mm/memcontrol.c
           git diff kernel/events/uprobes.c mm/memcontrol.c > out/uninit_var_patch.diff
+          python3 - <<'PY'
+          import glob, re
+          events = {"sched_enq_deq_task", "sched_load_cfs_rq", "sched_load_se", "sched_cpu_util"}
+          def skip_c_token(s, i):
+              n = len(s)
+              if s.startswith("//", i):
+                  j = s.find("\n", i)
+                  return n if j == -1 else j + 1
+              if s.startswith("/*", i):
+                  j = s.find("*/", i + 2)
+                  return n if j == -1 else j + 2
+              if s[i] in ('"', "'"):
+                  q = s[i]
+                  i += 1
+                  while i < n:
+                      if s[i] == "\\":
+                          i += 2
+                      elif s[i] == q:
+                          return i + 1
+                      else:
+                          i += 1
+                  return n
+              return i + 1
+          def find_matching_paren(s, open_idx):
+              depth = 0
+              i = open_idx
+              n = len(s)
+              while i < n:
+                  c = s[i]
+                  if c == "(":
+                      depth += 1
+                      i += 1
+                  elif c == ")":
+                      depth -= 1
+                      i += 1
+                      if depth == 0:
+                          return i
+                  elif c in ('"', "'") or s.startswith("//", i) or s.startswith("/*", i):
+                      i = skip_c_token(s, i)
+                  else:
+                      i += 1
+              raise RuntimeError("Unmatched '('")
+          def is_ident_boundary(s, idx):
+              return idx == 0 or not (s[idx - 1].isalnum() or s[idx - 1] == "_")
+          sched_h = "include/trace/events/sched.h"
+          with open(sched_h, "r", encoding="utf-8") as f:
+              src = f.read()
+          macro_re = re.compile(r"(TRACE_EVENT(?:_CONDITION)?|DECLARE_EVENT_CLASS|DEFINE_EVENT(?:_CONDITION|_PRINT)?)\s*\(")
+          export_re = re.compile(r"EXPORT_TRACEPOINT_SYMBOL(?:_GPL)?\s*\(\s*(" + "|".join(sorted(events)) + r")\s*\)\s*;[ \t]*\n?")
+          out = []
+          i = 0
+          n = len(src)
+          removed_defs = []
+          while i < n:
+              if src[i] in ('"', "'") or src.startswith("//", i) or src.startswith("/*", i):
+                  j = skip_c_token(src, i)
+                  out.append(src[i:j])
+                  i = j
+                  continue
+              if is_ident_boundary(src, i):
+                  em = export_re.match(src, i)
+                  if em:
+                      i = em.end()
+                      continue
+                  m = macro_re.match(src, i)
+                  if m:
+                      macro_name = m.group(1)
+                      open_idx = m.end() - 1
+                      close_end = find_matching_paren(src, open_idx)
+                      args = []
+                      cur = []
+                      depth = 1
+                      k = m.end()
+                      while k < close_end - 1:
+                          c = src[k]
+                          if c in ('"', "'") or src.startswith("//", k) or src.startswith("/*", k):
+                              k = skip_c_token(src, k)
+                          elif c == "(":
+                              depth += 1
+                              k += 1
+                          elif c == ")":
+                              depth -= 1
+                              k += 1
+                          elif c == "," and depth == 1:
+                              args.append("".join(cur).strip())
+                              cur = []
+                              k += 1
+                          else:
+                              if depth == 1:
+                                  cur.append(c)
+                              k += 1
+                      args.append("".join(cur).strip())
+                      raw_name = args[1] if macro_name.startswith("DEFINE_EVENT") and len(args) > 1 else args[0]
+                      toks = re.findall(r"[A-Za-z_][A-Za-z0-9_]*", raw_name)
+                      ev_name = toks[0] if toks else ""
+                      if ev_name in events:
+                          while out and out[-1] in (" ", "\t"):
+                              out.pop()
+                          j = close_end
+                          while j < n and src[j] in " \t":
+                              j += 1
+                          if j < n and src[j] == ";":
+                              j += 1
+                          while j < n and src[j] in " \t":
+                              j += 1
+                          if j < n and src[j] == "\n":
+                              j += 1
+                          removed_defs.append(ev_name)
+                          i = j
+                          continue
+              out.append(src[i])
+              i += 1
+          assert set(removed_defs) == events, f"Expected {events}, removed {removed_defs}"
+          with open(sched_h, "w", encoding="utf-8") as f:
+              f.write("".join(out))
+          call_re = re.compile(r"trace_(" + "|".join(sorted(events)) + r")(_enabled)?\s*\(")
+          replaced_calls = 0
+          for path in sorted(glob.glob("kernel/sched/*.c")):
+              with open(path, "r", encoding="utf-8") as f:
+                  csrc = f.read()
+              cout = []
+              ci = 0
+              cn = len(csrc)
+              changed = False
+              while ci < cn:
+                  if csrc[ci] in ('"', "'") or csrc.startswith("//", ci) or csrc.startswith("/*", ci):
+                      cj = skip_c_token(csrc, ci)
+                      cout.append(csrc[ci:cj])
+                      ci = cj
+                      continue
+                  if is_ident_boundary(csrc, ci):
+                      em = export_re.match(csrc, ci)
+                      if em:
+                          ci = em.end()
+                          changed = True
+                          continue
+                      m = call_re.match(csrc, ci)
+                      if m:
+                          close_end = find_matching_paren(csrc, m.end() - 1)
+                          cout.append("0" if m.group(2) else "((void)0)")
+                          ci = close_end
+                          replaced_calls += 1
+                          changed = True
+                          continue
+                  cout.append(csrc[ci])
+                  ci += 1
+              if changed:
+                  with open(path, "w", encoding="utf-8") as f:
+                      f.write("".join(cout))
+          print(f"Removed defs: {removed_defs}; neutralized calls: {replaced_calls}")
+          assert replaced_calls > 0, "Expected trace_sched_* call sites in kernel/sched/*.c"
+          PY
+          git diff include/trace/events/sched.h kernel/sched/ > out/sched_trace_patch.diff
           git grep -n -w uninitialized_var || true
           MAKE_ARGS="O=out ARCH=arm64 CC=clang LLVM=1 LLVM_IAS=1 CLANG_TRIPLE=aarch64-linux-gnu- CROSS_COMPILE=aarch64-linux-gnu- CROSS_COMPILE_ARM32=arm-linux-gnueabi- CROSS_COMPILE_COMPAT=arm-linux-gnueabi-"
           sed -i 's|$(obj)/config_data.gz: arch/arm64/configs/stock_defconfig FORCE|$(obj)/config_data.gz: $(KCONFIG_CONFIG) FORCE|' kernel/Makefile
@@ -55,7 +208,7 @@ jobs:
             -d ANDROID_SIMPLE_LMK -d ANDROID_LOW_MEMORY_KILLER \
             -d LRU_GEN -d LRU_GEN_ENABLED -d PSI_DEFAULT_DISABLED \
             -e PSI -e MEMCG -e MEMCG_SWAP -e MEMCG_SWAP_ENABLED \
-            -e VM_EVENT_COUNTERS -e FTRACE -e TRACING -e SCHED_TRACER -e EVENT_TRACING
+            -e VM_EVENT_COUNTERS -e FTRACE -e ENABLE_DEFAULT_TRACERS -d SCHED_TRACER -d FUNCTION_TRACER -e TRACING -e EVENT_TRACING -e TRACEPOINTS
           make $MAKE_ARGS olddefconfig
           set +e
           grep -qE '^CONFIG_KSU(=y|=m)|^CONFIG_KSU_FEATURE_ADBROOT=y|^CONFIG_KSU_LSM_SECURITY_HOOKS=y' out/.config
@@ -74,6 +227,9 @@ jobs:
           fi
           grep -q '^CONFIG_MEMCG_SWAP=y' out/.config
           grep -q '^CONFIG_FTRACE=y' out/.config
+          grep -q '^CONFIG_TRACING=y' out/.config
+          grep -q '^CONFIG_EVENT_TRACING=y' out/.config
+          grep -q '^CONFIG_TRACEPOINTS=y' out/.config
           if grep -q '^CONFIG_ANDROID_LOW_MEMORY_KILLER=y' out/.config; then
             echo "ERROR: CONFIG_ANDROID_LOW_MEMORY_KILLER=y enabled after olddefconfig"
             exit 1
@@ -84,6 +240,7 @@ jobs:
           set -euo pipefail
           clang --version | tee out/compiler_version.txt
           MAKE_ARGS="O=out ARCH=arm64 CC=clang LLVM=1 LLVM_IAS=1 CLANG_TRIPLE=aarch64-linux-gnu- CROSS_COMPILE=aarch64-linux-gnu- CROSS_COMPILE_ARM32=arm-linux-gnueabi- CROSS_COMPILE_COMPAT=arm-linux-gnueabi-"
+          make -j"$(nproc)" $MAKE_ARGS kernel/sched/core.o mm/memcontrol.o kernel/events/uprobes.o 2>&1 | tee out/preflight_build.log
           make -j"$(nproc)" $MAKE_ARGS Image.gz dtbo.img dtbs 2>&1 | tee out/build.log
 
       - name: Verify NoKSU, BPF, epoll_pwait2 & artifacts
