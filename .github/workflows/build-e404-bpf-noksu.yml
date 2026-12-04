@@ -51,6 +51,8 @@ jobs:
           git diff kernel/trace/trace.h > out/stm_header_patch.diff
           if [ -f kernel/trace/bpf_trace.h ]; then echo "CASE_A_HEADER_EXISTS"; echo 'CFLAGS_bpf_trace.o += -I$(src)' >> kernel/trace/Makefile; else echo "CASE_B_HEADER_ABSENT"; sed -i '/#define CREATE_TRACE_POINTS/d;/#include "bpf_trace.h"/d' kernel/trace/bpf_trace.c; fi
           git diff kernel/trace/Makefile kernel/trace/bpf_trace.c > out/bpf_trace_patch.diff
+          sed -i '/__ufshcd_cmd_log(hba, (char \*) str, cmd_type, tag, cmd_id, idn,/,+1d' drivers/scsi/ufs/ufshcd.c
+          git diff drivers/scsi/ufs/ufshcd.c > out/ufs_cmd_log_patch.diff
           python3 - <<'PY'
           import glob, re
           events = {"sched_enq_deq_task", "sched_load_cfs_rq", "sched_load_se", "sched_cpu_util"}
@@ -245,7 +247,7 @@ jobs:
           set -euo pipefail
           clang --version | tee out/compiler_version.txt
           MAKE_ARGS="O=out ARCH=arm64 CC=clang LLVM=1 LLVM_IAS=1 CLANG_TRIPLE=aarch64-linux-gnu- CROSS_COMPILE=aarch64-linux-gnu- CROSS_COMPILE_ARM32=arm-linux-gnueabi- CROSS_COMPILE_COMPAT=arm-linux-gnueabi-"
-          make -j"$(nproc)" $MAKE_ARGS kernel/sched/core.o mm/memcontrol.o kernel/events/uprobes.o kernel/trace/ kernel/bpf/ 2>&1 | tee out/preflight_build.log
+          make -j"$(nproc)" $MAKE_ARGS kernel/sched/core.o mm/memcontrol.o kernel/events/uprobes.o kernel/trace/ kernel/bpf/ drivers/scsi/ufs/ufshcd.o 2>&1 | tee out/preflight_build.log
           make -j"$(nproc)" $MAKE_ARGS Image.gz dtbo.img dtbs 2>&1 | tee out/build.log
 
       - name: Verify NoKSU, BPF, epoll_pwait2 & artifacts
@@ -295,3 +297,4 @@ jobs:
           path: dist/
           retention-days: 3
           if-no-files-found: error
+        
