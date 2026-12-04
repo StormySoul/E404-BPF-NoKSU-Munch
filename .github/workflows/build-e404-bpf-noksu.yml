@@ -43,6 +43,10 @@ jobs:
           sed -i '/drivers\/kernelsu\/Kconfig/d' drivers/Kconfig
           sed -i '/kernelsu/d' drivers/Makefile
           git diff drivers/Kconfig drivers/Makefile > out/noksu_source_patch.diff
+          sed -i 's/int uninitialized_var(is_swbp);/int is_swbp;/' kernel/events/uprobes.c
+          sed -i 's/struct mem_cgroup_reclaim_iter \*uninitialized_var(iter);/struct mem_cgroup_reclaim_iter *iter;/' mm/memcontrol.c
+          git diff kernel/events/uprobes.c mm/memcontrol.c > out/uninit_var_patch.diff
+          git grep -n -w uninitialized_var || true
           MAKE_ARGS="O=out ARCH=arm64 CC=clang LLVM=1 LLVM_IAS=1 CLANG_TRIPLE=aarch64-linux-gnu- CROSS_COMPILE=aarch64-linux-gnu- CROSS_COMPILE_ARM32=arm-linux-gnueabi- CROSS_COMPILE_COMPAT=arm-linux-gnueabi-"
           sed -i 's|$(obj)/config_data.gz: arch/arm64/configs/stock_defconfig FORCE|$(obj)/config_data.gz: $(KCONFIG_CONFIG) FORCE|' kernel/Makefile
           make $MAKE_ARGS vendor/munch_defconfig
