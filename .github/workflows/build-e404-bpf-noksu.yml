@@ -47,6 +47,8 @@ jobs:
           sed -i 's/struct mem_cgroup_reclaim_iter \*uninitialized_var(iter);/struct mem_cgroup_reclaim_iter *iter;/' mm/memcontrol.c
           sed -i 's/struct ring_buffer_per_cpu \*uninitialized_var(cpu_buffer);/struct ring_buffer_per_cpu *cpu_buffer;/' kernel/trace/ring_buffer.c
           git diff kernel/events/uprobes.c mm/memcontrol.c kernel/trace/ring_buffer.c > out/uninit_var_patch.diff
+          sed -i '0,/#include <linux\/trace_events.h>/s//#include <linux\/trace_events.h>\n#include <linux\/coresight-stm.h>/' kernel/trace/trace.h
+          git diff kernel/trace/trace.h > out/stm_header_patch.diff
           python3 - <<'PY'
           import glob, re
           events = {"sched_enq_deq_task", "sched_load_cfs_rq", "sched_load_se", "sched_cpu_util"}
@@ -241,7 +243,7 @@ jobs:
           set -euo pipefail
           clang --version | tee out/compiler_version.txt
           MAKE_ARGS="O=out ARCH=arm64 CC=clang LLVM=1 LLVM_IAS=1 CLANG_TRIPLE=aarch64-linux-gnu- CROSS_COMPILE=aarch64-linux-gnu- CROSS_COMPILE_ARM32=arm-linux-gnueabi- CROSS_COMPILE_COMPAT=arm-linux-gnueabi-"
-          make -j"$(nproc)" $MAKE_ARGS kernel/sched/core.o mm/memcontrol.o kernel/events/uprobes.o kernel/trace/ring_buffer.o 2>&1 | tee out/preflight_build.log
+          make -j"$(nproc)" $MAKE_ARGS kernel/sched/core.o mm/memcontrol.o kernel/events/uprobes.o kernel/trace/ 2>&1 | tee out/preflight_build.log
           make -j"$(nproc)" $MAKE_ARGS Image.gz dtbo.img dtbs 2>&1 | tee out/build.log
 
       - name: Verify NoKSU, BPF, epoll_pwait2 & artifacts
